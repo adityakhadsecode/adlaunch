@@ -1,0 +1,270 @@
+datasource db {
+  provider = "postgresql"
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+enum UserRole {
+  ADMIN
+  EDITOR
+  VIEWER
+}
+
+enum LaunchStatus {
+  DRAFT
+  QUEUED
+  LAUNCHING
+  COMPLETED
+  FAILED
+  SCHEDULED
+}
+
+enum RowStatus {
+  DRAFT
+  PENDING
+  SUCCESS
+  FAILED
+}
+
+model User {
+  id            String       @id @default(uuid())
+  email         String       @unique
+  name          String?
+  passwordHash  String?      // for credentials login
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+  
+  teamMemberships TeamMember[]
+  launchJobs      LaunchJob[]
+}
+
+model Team {
+  id             String       @id @default(uuid())
+  name           String
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+
+  members        TeamMember[]
+  metaConnection MetaConnection?
+  googleConnection GoogleDriveConnection?
+  adAccounts     AdAccount[]
+  copyTemplates  AdCopyTemplate[]
+  namingRules    NamingRule[]
+  launchTemplates LaunchTemplate[]
+  launchJobs     LaunchJob[]
+  subscription   Subscription?
+  auditLogs      AuditLog[]
+}
+
+model TeamMember {
+  id        String   @id @default(uuid())
+  teamId    String
+  userId    String
+  role      UserRole @default(EDITOR)
+  
+  team      Team     @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([teamId, userId])
+}
+
+model MetaConnection {
+  id                 String   @id @default(uuid())
+  teamId             String   @unique
+  accessToken        String   // long-lived user access token
+  metaBusinessId     String?
+  connectedAdAccounts String[] // IDs allowed to be synced
+  connectedPages     String[]
+  connectedPixels    String[]
+  expiresAt          DateTime?
+  updatedAt          DateTime @updatedAt
+
+  team               Team     @relation(fields: [teamId], references: [id], onDelete: Cascade)
+}
+
+model GoogleDriveConnection {
+  id           String   @id @default(uuid())
+  teamId       String   @unique
+  accessToken  String
+  refreshToken String?
+  connectedFolders String[]
+  expiresAt    DateTime?
+  updatedAt    DateTime @updatedAt
+
+  team         Team     @relation(fields: [teamId], references: [id], onDelete: Cascade)
+}
+
+model AdAccount {
+  id             String           @id // Meta Ad Account ID (e.g. act_12345)
+  teamId         String
+  name           String
+  currency       String
+  timezone       String
+  status         Int
+  linkedPages    Json             // Array of { id, name }
+  linkedPixels   Json             // Array of { id, name }
+  createdAt      DateTime         @default(now())
+  
+  team           Team             @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  launchTemplates LaunchTemplate[]
+  autoDeleteRules AutoDeleteRule[]
+}
+
+model CreativeAsset {
+  id                    String   @id @default(uuid())
+  teamId                String
+  sourceType            String   // 'drive' | 'upload'
+  driveFileId           String?
+  s3Key                 String   // Storage reference
+  fileUrl               String   // Public or signed URL
+  fileType              String   // 'image' | 'video'
+  dimensions            String?  // '1080x1080' etc.
+  aspectRatio           String   // '1:1' | '4:5' | '9:16' | '16:9'
+  detectedPlacementGroup String? // auto-mapped placement group
+  uploadStatus          String   // 'pending' | 'ready' | 'failed'
+  metaHash              String?  // Meta image hash or video ID
+  createdAt             DateTime @default(now())
+}
+
+model AdCopyTemplate {
+  id                  String   @id @default(uuid())
+  teamId              String
+  name                String
+  primaryTextVariants String[] // Array of primary text variations
+  headlineVariants    String[] // Array of headlines
+  descriptionVariants String[] // Array of descriptions
+  callToAction        String   // Meta CTA enum (e.g., 'LEARN_MORE')
+  isAIGenerated       Boolean  @default(false)
+  performanceTags     String[]
+  createdAt           DateTime @default(now())
+
+  team                Team     @relation(fields: [teamId], references: [id], onDelete: Cascade)
+}
+
+model NamingRule {
+  id             String   @id @default(uuid())
+  teamId         String
+  level          String   // 'campaign' | 'adset' | 'ad'
+  patternTemplate String   // e.g. "{date}_{campaignObjective}_{creativeName}_{variant}"
+  createdAt      DateTime @default(now())
+
+  team           Team     @relation(fields: [teamId], references: [id], onDelete: Cascade)
+}
+
+model LaunchTemplate {
+  id                  String   @id @default(uuid())
+  teamId              String
+  adAccountId         String
+  name                String
+  defaultObjective    String   // 'OUTCOME_SALES', 'OUTCOME_LEADS', etc.
+  defaultBudgetType   String   // 'DAILY' | 'LIFETIME'
+  defaultBudgetAmount Float
+  defaultTargeting    Json     // Detailed targeting spec (genders, ages, geolocations)
+  defaultPlacements   String[] // Placements to target
+  defaultPixelId      String?
+  defaultAttribution  String?  // e.g. '7_DAY_CLICK_1_DAY_VIEW'
+  defaultCta          String?  // e.g. 'SHOP_NOW'
+  
+  team                Team      @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  adAccount           AdAccount @relation(fields: [adAccountId], references: [id], onDelete: Cascade)
+}
+
+model LaunchJob {
+  id                String       @id @default(uuid())
+  teamId            String
+  mode              String       // 'quick' | 'sheet'
+  status            LaunchStatus @default(DRAFT)
+  scheduledFor      DateTime?
+  createdById       String
+  totalAdsRequested Int          @default(0)
+  adsLaunched       Int          @default(0)
+  adsFailed         Int          @default(0)
+  errorLog          String?
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
+
+  team              Team         @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  createdBy         User         @relation(fields: [createdById], references: [id])
+  rows              LaunchRow[]
+}
+
+model LaunchRow {
+  id                String    @id @default(uuid())
+  launchJobId       String
+  creativeAssetId   String?
+  campaignId        String?   // existing campaign ID or null for new
+  campaignName      String?   // name if creating new campaign
+  adSetId           String?   // existing ad set ID or null for new
+  adSetName         String?   // name if creating new adset
+  primaryText       String
+  headline          String
+  description       String?
+  cta               String
+  destinationUrl    String
+  targetingOverrides Json?
+  placementOverrides String[]
+  oneAdPerAdset     Boolean   @default(false)
+  status            RowStatus @default(DRAFT)
+  metaAdId          String?   // created Meta Ad ID
+  metaError         String?   // error details if failed
+  createdAt         DateTime  @default(now())
+
+  launchJob         LaunchJob @relation(fields: [launchJobId], references: [id], onDelete: Cascade)
+}
+
+model Campaign {
+  id          String   @id // Meta Campaign ID
+  adAccountId String
+  name        String
+  objective   String
+  status      String
+  updatedAt   DateTime @updatedAt
+}
+
+model AdSet {
+  id          String   @id // Meta Ad Set ID
+  campaignId  String
+  adAccountId String
+  name        String
+  status      String
+  updatedAt   DateTime @updatedAt
+}
+
+model AutoDeleteRule {
+  id           String    @id @default(uuid())
+  adAccountId  String
+  adSetIdScope String?   // Null means account-wide or campaign scope
+  triggerType  String    // e.g., 'PAUSED_LIMIT' (e.g. >50 paused ads in adset)
+  limitCount   Int       @default(50)
+  enabled      Boolean   @default(true)
+  createdAt    DateTime  @default(now())
+
+  adAccount    AdAccount @relation(fields: [adAccountId], references: [id], onDelete: Cascade)
+}
+
+model AuditLog {
+  id        String   @id @default(uuid())
+  teamId    String
+  userId    String?
+  action    String   // e.g. 'CREATE_AD', 'DELETE_PAUSED_ADS'
+  details   String   // JSON payload details
+  createdAt DateTime @default(now())
+
+  team      Team     @relation(fields: [teamId], references: [id], onDelete: Cascade)
+}
+
+model Subscription {
+  id            String   @id @default(uuid())
+  teamId        String   @unique
+  stripeCustId  String?
+  stripeSubId   String?
+  planTier      String   @default("FREE") // 'FREE', 'PRO', 'ENTERPRISE'
+  monthlyQuota  Int      @default(100)
+  usageCounter  Int      @default(0)
+  resetsAt      DateTime
+  updatedAt     DateTime @updatedAt
+
+  team          Team     @relation(fields: [teamId], references: [id], onDelete: Cascade)
+}
